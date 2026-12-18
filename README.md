@@ -6,6 +6,11 @@ Colección de bookmarklets (marcadores con JavaScript) para ayudar en revisiones
 
 Al navegar con **Tab**, recuadra en rosa el elemento enfocado y muestra su etiqueta solo con los atributos que definen el control (`href`, `role`, `tabindex`, `type`, `disabled`, `aria-*`…). Una segunda pulsación del marcador lo apaga.
 
+- El nombre accesible se calcula como en el árbol de accesibilidad: lo oculto con `display:none`, `visibility:hidden` o `aria-hidden="true"` no cuenta. Si el control queda sin nombre, una **Note** explica qué texto o `alt` se está perdiendo.
+- Inspecciona controles dentro de iframes del mismo origen. En iframes de otro origen el navegador no lo permite; el panel avisa y ofrece abrirlo en otra pestaña.
+
+Es una ayuda para revisar; confirma los hallazgos en el árbol de accesibilidad de DevTools.
+
 **Instalación**
 
 1. Descarga o abre [`inspector-foco.html`](inspector-foco.html) en tu navegador.

@@ -18,7 +18,8 @@
     .code{white-space:pre-wrap;word-break:break-all;background:#000;padding:6px 8px;border-radius:5px;margin-bottom:6px}
     .t{color:#7cc7ff}.a{color:#ffd479}.v{color:#a5e88a}.aria{color:#ff9de2}.miss{color:#ff6b6b;font-weight:700}
     .row{margin:1px 0}.k{color:#999}
-    .w{color:#ff6b6b}.ok{color:#a5e88a}
+    .w{color:#ff6b6b}.n{color:#ffb454;font-weight:700}.ok{color:#a5e88a}
+    .p a{color:#7cc7ff}
   </style>
   <div class="box"></div>
   <div class="p" role="status" aria-live="off">
@@ -64,29 +65,122 @@
 
   function byId(el, id) {
     const r = el.getRootNode();
-    return (r.getElementById ? r.getElementById(id) : null) || document.getElementById(id);
+    return (r.getElementById ? r.getElementById(id) : null) || el.ownerDocument.getElementById(id);
   }
 
+  // Por qué un nodo no llega al árbol de accesibilidad ('' si sí llega).
+  function hiddenReason(n) {
+    if (n.getAttribute('aria-hidden') === 'true') return 'tiene aria-hidden="true"';
+    const cs = n.ownerDocument.defaultView.getComputedStyle(n);
+    if (cs.display === 'none') return n.hasAttribute('hidden') ? 'está oculto con el atributo hidden' : 'está con display:none';
+    if (cs.contentVisibility === 'hidden') return 'está con content-visibility:hidden';
+    return '';
+  }
+  const invisible = n => /^(hidden|collapse)$/.test(n.ownerDocument.defaultView.getComputedStyle(n).visibility);
+
+  function childNodesOf(n) {
+    if (n.localName === 'slot') { const as = n.assignedNodes(); if (as.length) return as; }
+    return [...(n.shadowRoot || n).childNodes];
+  }
+
+  function pseudo(n, which) {
+    const c = n.ownerDocument.defaultView.getComputedStyle(n, which).content;
+    const m = /^"((?:[^"\\]|\\.)*)"(?:\s*\/\s*"((?:[^"\\]|\\.)*)")?$/.exec(c || '');
+    if (!m) return '';
+    const txt = m[2] !== undefined ? m[2] : m[1];
+    return /^[\uE000-\uF8FF\s]*$/.test(txt) ? '' : txt; // glifos de icon fonts
+  }
+
+  // Lo que un nodo oculto "habría" aportado, para avisarlo.
+  function potential(n) {
+    const out = [], tag = x => `&lt;${x.localName}&gt;`;
+    for (const x of [n, ...n.querySelectorAll('*')]) {
+      for (const at of ['aria-label', 'alt', 'title']) {
+        const v = x.getAttribute(at);
+        if (v && v.trim()) out.push(`${tag(x)} tiene ${at}="${esc(cut(v, 50))}"`);
+      }
+    }
+    const t = (n.textContent || '').trim();
+    if (t) out.push(`${tag(n)} tiene el texto "${esc(cut(t, 50))}"`);
+    return out;
+  }
+
+  // Texto que aporta un elemento descendiente al nombre "por contenido".
+  function fromNode(n, lost) {
+    if (n.nodeType === 3) return n.nodeValue;
+    if (n.nodeType !== 1 || /^(script|style|noscript|template)$/.test(n.localName)) return '';
+    const why = hiddenReason(n);
+    if (why) {
+      for (const what of potential(n)) lost.push(`${what}, pero ${n.hasAttribute('aria-hidden') && why.includes('aria-hidden') ? why : `&lt;${n.localName}&gt; ${why}`}`);
+      return '';
+    }
+    const unseen = invisible(n);
+    let txt = '';
+    const lb = n.getAttribute('aria-labelledby'), al = n.getAttribute('aria-label');
+    if (!unseen && lb) txt = lb.split(/\s+/).map(id => { const r = byId(n, id); return r ? r.textContent : ''; }).join(' ');
+    if (!unseen && !txt.trim() && al) txt = al;
+    if (!txt.trim()) {
+      if (n.localName === 'img' || n.localName === 'area') {
+        if (!unseen) txt = n.getAttribute('alt') || '';
+        if (n.getAttribute('alt') === '') lost.push('&lt;img&gt; tiene alt="" (se trata como decorativa)');
+        else if (!n.hasAttribute('alt')) lost.push('&lt;img&gt; sin atributo alt');
+      } else if (n.localName === 'svg') {
+        const t = n.querySelector(':scope > title');
+        if (t && !unseen) txt = t.textContent;
+      } else if (n.localName === 'input' && /^(submit|reset|button)$/.test(n.type)) {
+        if (!unseen) txt = n.value;
+      } else {
+        txt = fromContent(n, lost, unseen);
+      }
+    }
+    if (!txt.trim() && !unseen && n.title) txt = n.title;
+    if (unseen && !txt.trim() && (n.textContent || '').trim()) lost.push(`&lt;${n.localName}&gt; tiene el texto "${esc(cut(n.textContent, 50))}", pero está con visibility:hidden`);
+    const display = n.ownerDocument.defaultView.getComputedStyle(n).display;
+    return display === 'inline' || display === 'contents' ? txt : ` ${txt} `;
+  }
+
+  function fromContent(n, lost, unseen) {
+    let txt = unseen ? '' : pseudo(n, '::before');
+    for (const c of childNodesOf(n)) if (!(unseen && c.nodeType === 3)) txt += fromNode(c, lost);
+    return unseen ? txt : txt + pseudo(n, '::after');
+  }
+
+  // Devuelve [nombre, origen, notas de lo que se perdió].
   function accName(el) {
+    const lost = [];
+    if (el.getAttribute('aria-hidden') === 'true') {
+      for (const what of potential(el)) lost.push(`${what}, pero tiene aria-hidden="true"`);
+      return ['', '', lost];
+    }
+    const hiddenRef = (n, what) => {
+      for (let x = n; x && x.nodeType === 1; x = x.parentElement) {
+        const why = hiddenReason(x) || (invisible(x) ? 'está con visibility:hidden' : '');
+        if (why) return `${what} (oculto, aunque el árbol igual lo usa)`;
+      }
+      return what;
+    };
     const lb = el.getAttribute('aria-labelledby');
     if (lb) {
-      const txt = lb.split(/\s+/).map(id => { const n = byId(el, id); return n ? n.textContent : `[#${id} no existe]`; }).join(' ');
-      if (txt.trim()) return [cut(txt), 'aria-labelledby'];
+      const refs = lb.split(/\s+/).filter(Boolean).map(id => byId(el, id));
+      const txt = refs.map(n => n ? (n.getAttribute('aria-label') || n.textContent || n.getAttribute('alt') || '') : '').join(' ');
+      if (txt.trim()) return [cut(txt), refs.reduce((s, n) => n && s === 'aria-labelledby' ? hiddenRef(n, s) : s, 'aria-labelledby'), lost];
     }
     const al = el.getAttribute('aria-label');
-    if (al && al.trim()) return [cut(al), 'aria-label'];
-    if (el.labels && el.labels.length) return [cut([...el.labels].map(l => l.textContent).join(' ')), '<label>'];
-    if (el.localName === 'input' && /^(submit|reset|button)$/i.test(el.type) && el.value) return [cut(el.value), 'value'];
-    if (el.localName === 'input' && el.type === 'image' && el.alt) return [cut(el.alt), 'alt'];
-    if (!/^(input|select|textarea)$/.test(el.localName)) {
-      let txt = el.textContent || '';
-      if (!txt.trim()) txt = [...el.querySelectorAll('img[alt],svg[aria-label],[aria-label]')]
-        .map(n => n.getAttribute('alt') || n.getAttribute('aria-label')).join(' ');
-      if (txt.trim()) return [cut(txt), 'contenido'];
+    if (al && al.trim()) return [cut(al), 'aria-label', lost];
+    if (el.labels && el.labels.length) {
+      const txt = [...el.labels].map(l => l.textContent).join(' ');
+      if (txt.trim()) return [cut(txt), hiddenRef(el.labels[0], '<label>'), lost];
     }
-    if (el.title) return [cut(el.title), 'title'];
-    if (el.placeholder) return [cut(el.placeholder), 'placeholder (débil)'];
-    return ['', ''];
+    const t = el.localName;
+    if (t === 'input' && /^(submit|reset|button)$/i.test(el.type) && el.value) return [cut(el.value), 'value', lost];
+    if ((t === 'img' || t === 'area' || (t === 'input' && el.type === 'image')) && el.getAttribute('alt')?.trim()) return [cut(el.getAttribute('alt')), 'alt', lost];
+    if (!/^(input|select|textarea|img|iframe)$/.test(t)) {
+      const txt = fromContent(el, lost, false);
+      if (txt.trim()) return [cut(txt), 'contenido', lost];
+    }
+    if (el.title) return [cut(el.title), 'title', lost];
+    if (el.getAttribute('placeholder')) return [cut(el.getAttribute('placeholder')), 'placeholder (débil)', lost];
+    return ['', '', lost];
   }
 
   function attrs(el) {
@@ -132,50 +226,105 @@
     const exp = el.getAttribute('role');
     const imp = implicitRole(el);
     const role = exp || imp || '(ninguno)';
-    const [name, src] = accName(el);
+    const [name, src, lost] = accName(el);
+    const notes = name ? [] : [...new Set(lost)];
+    const frames = framesOf(el);
     const w = warnings(el, role, name);
     const rows = [
       ['Rol', exp ? `<span class="aria">${esc(exp)}</span> (explícito${imp ? `, nativo: ${esc(imp)}` : ''})` : esc(role) + (imp ? ' (nativo)' : '')],
       ['Nombre', name ? `"${esc(name)}" <span class="k">← ${esc(src)}</span>` : '<span class="miss">(vacío)</span>'],
     ];
     if (el.localName === 'a' || el.localName === 'area') rows.push(['href', el.hasAttribute('href') ? '<span class="ok">sí</span>' : '<span class="miss">NO</span>']);
+    if (frames.length) rows.push(['iframe', esc(cut(frames.map(f => f.title || f.name || f.id || f.getAttribute('src') || '(sin título)').join(' › '), 100))]);
     if (el.hasAttribute('tabindex')) rows.push(['tabindex', esc(el.getAttribute('tabindex'))]);
     const ariaList = list.filter(([n]) => n.startsWith('aria-'));
     rows.push(['ARIA', ariaList.length ? ariaList.map(([n, v]) => `<span class="aria">${esc(n)}</span>="${esc(cut(v, 50))}"`).join(', ') : '<span class="k">ninguno</span>']);
     out.innerHTML = `<div class="code">${snippet(el, list)}</div>`
       + rows.map(([k, v]) => `<div class="row"><span class="k">${k}:</span> ${v}</div>`).join('')
+      + notes.map(x => `<div class="row n">Note: ${x}</div>`).join('')
       + (w.length ? w.map(x => `<div class="row w">⚠ ${x}</div>`).join('') : '');
     place();
     avoidOverlap();
     console.log('%c[Inspector de foco]', 'color:#ff1f8e;font-weight:bold', el.cloneNode(false).outerHTML, el);
   }
 
+  // iframes que contienen al elemento, del más externo al más interno.
+  function framesOf(el) {
+    const list = [];
+    try {
+      for (let f = el.ownerDocument.defaultView.frameElement; f; f = f.ownerDocument.defaultView.frameElement) list.unshift(f);
+    } catch (e) { /* sin acceso */ }
+    return list;
+  }
+
+  // Rectángulo en coordenadas de la ventana principal.
+  function rectOf(el) {
+    const r = el.getBoundingClientRect();
+    let left = r.left, top = r.top;
+    for (const f of framesOf(el)) {
+      const fr = f.getBoundingClientRect(), cs = f.ownerDocument.defaultView.getComputedStyle(f);
+      left += fr.left + f.clientLeft + parseFloat(cs.paddingLeft);
+      top += fr.top + f.clientTop + parseFloat(cs.paddingTop);
+    }
+    return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
+  }
+
   function place() {
     if (!current || !current.isConnected) { box.style.display = 'none'; return; }
-    const r = current.getBoundingClientRect();
+    const r = rectOf(current);
     Object.assign(box.style, { display: 'block', left: r.left - 4 + 'px', top: r.top - 4 + 'px', width: r.width + 2 + 'px', height: r.height + 2 + 'px' });
   }
   function avoidOverlap() {
     // Si el panel tapa el elemento enfocado, pásalo al otro extremo (una sola vez por foco).
-    const r = current.getBoundingClientRect(), p = panel.getBoundingClientRect();
+    const r = rectOf(current), p = panel.getBoundingClientRect();
     if (r.bottom > p.top && r.top < p.bottom && r.right > p.left && r.left < p.right) panel.classList.toggle('top');
   }
 
-  function onFocus(e) {
-    const el = e.composedPath ? e.composedPath()[0] : e.target; // atraviesa Shadow DOM
-    if (!el || el === host || !(el instanceof Element) || el === document.body) return;
-    render(el);
+  // Elemento realmente enfocado, atravesando Shadow DOM e iframes del mismo origen.
+  function deepActive() {
+    let a = document.activeElement;
+    for (;;) {
+      if (!a) return null;
+      if (a.shadowRoot && a.shadowRoot.activeElement) { a = a.shadowRoot.activeElement; continue; }
+      if (a.localName === 'iframe' || a.localName === 'frame') {
+        let d = null;
+        try { d = a.contentDocument; } catch (e) { /* otro origen */ }
+        if (d && d.activeElement && d.activeElement !== d.body && d.activeElement !== d.documentElement) { a = d.activeElement; continue; }
+      }
+      return a;
+    }
   }
-  let raf = 0;
-  const onMove = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
 
-  document.addEventListener('focusin', onFocus, true);
+  function blockedFrame(el) {
+    if (!/^i?frame$/.test(el.localName)) return false;
+    try { return !el.contentDocument; } catch (e) { return true; }
+  }
+
+  let last = null;
+  function check() {
+    const el = deepActive();
+    if (!el || el === host || el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return;
+    if (el === last) return;
+    last = el;
+    render(el);
+    if (blockedFrame(el)) {
+      const url = /^https?:/i.test(el.src) ? `<br><a href="${esc(el.src)}" target="_blank" rel="noopener">Abrir el iframe en otra pestaña</a> y activar ahí el inspector.` : '';
+      out.insertAdjacentHTML('afterbegin', `<div class="row n">Note: iframe de otro origen; el navegador no deja inspeccionar sus controles desde aquí.${url}</div>`);
+    }
+  }
+  const onMove = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
+  let raf = 0;
+
+  // El sondeo cubre los focos dentro de iframes, que no emiten eventos en la página principal.
+  const poll = setInterval(check, 120);
+  document.addEventListener('focusin', check, true);
   window.addEventListener('scroll', onMove, true);
   window.addEventListener('resize', onMove);
-  const tick = setInterval(place, 500); // sigue elementos que se mueven por animaciones
+  const tick = setInterval(place, 250); // sigue elementos que se mueven (animaciones, scroll en iframes)
 
   function off() {
-    document.removeEventListener('focusin', onFocus, true);
+    document.removeEventListener('focusin', check, true);
+    clearInterval(poll);
     window.removeEventListener('scroll', onMove, true);
     window.removeEventListener('resize', onMove);
     clearInterval(tick);
@@ -185,7 +334,5 @@
   window.__inspectorFoco = { off };
 
   document.documentElement.appendChild(host);
-  let a = document.activeElement;
-  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-  if (a && a !== document.body) render(a);
+  check();
 })();
