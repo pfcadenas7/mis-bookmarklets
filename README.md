@@ -13,7 +13,7 @@ Es una ayuda para revisar; confirma los hallazgos en el árbol de accesibilidad 
 
 **Instalación**
 
-1. Descarga o abre [`inspector-foco.html`](inspector-foco.html) en tu navegador.
+1. Abre la página de instalación: **https://pfcadenas7.github.io/mis-bookmarklets/inspector-foco.html** (o descarga [`inspector-foco.html`](inspector-foco.html) y ábrela en tu navegador).
 2. Arrastra el botón a la barra de marcadores (o crea un marcador y pega como URL el contenido de `inspector-foco.js` precedido de `javascript:`).
 3. En cualquier página, pulsa el marcador y navega con Tab.
 
